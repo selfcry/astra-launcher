@@ -1,6 +1,10 @@
 use mc_launcher_core::prelude::*;
 use tauri::Manager;
+mod backups;
 mod catalog;
+mod file_store;
+mod loaders;
+mod mod_updates;
 mod operations;
 mod profiles;
 mod runtime;
@@ -11,6 +15,13 @@ async fn play_game(
     profile: profiles::Profile,
 ) -> std::result::Result<String, String> {
     profiles::validate(&profile)?;
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    if system.available_memory() > 0
+        && u64::from(profile.ram) * 1024 * 1024 > system.available_memory()
+    {
+        return Err(format!("Для профиля выделено {} МБ, сейчас доступно {} МБ. Уменьшите RAM в настройках профиля или закройте другие программы.",profile.ram,system.available_memory()/1024/1024));
+    }
     let version = profile.version.clone();
     if version.is_empty()
         || version.len() > 64
@@ -25,22 +36,23 @@ async fn play_game(
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("minecraft");
-    operations::start("Подготовка Java")?;
+    let guard = operations::Guard::start("Подготовка Java")?;
     let result =
         tauri::async_runtime::spawn_blocking(move || -> std::result::Result<String, String> {
             let launcher = Launcher::new(&path);
             let metadata = launcher.load_version(&version).map_err(|e| e.to_string())?;
+            let major = runtime::java_major(&path, &version).map_err(|e| e.to_string())?;
             let java = if profile.java.trim().is_empty() {
-                let major = runtime::java_major(&path, &version).map_err(|e| e.to_string())?;
                 runtime::ensure_java(&path.join("runtime"), major).map_err(|e| e.to_string())?
             } else {
                 profile.java.clone().into()
             };
+            runtime::check_java(&java, major).map_err(|e| e.to_string())?;
             let launch = launcher
                 .build_launch_command_from_version(
                     &metadata,
                     LaunchOptions {
-                        account: Account::offline(&profile.nickname),
+                        account: astra_launcher::offline_account(&profile.nickname),
                         java_executable: Some(java),
                         game_directory: Some(path.join("instances").join(&profile.id)),
                         launcher_name: "Astra Launcher".into(),
@@ -49,6 +61,9 @@ async fn play_game(
                 )
                 .map_err(|e| e.to_string())?;
             let mut launch = launch;
+            astra_launcher::apply_offline_arguments(&mut launch.args);
+            astra_launcher::apply_loader_compatibility(&path, &mut launch.args)
+                .map_err(|e| e.to_string())?;
             astra_launcher::apply_macos_compatibility(&path, &mut launch.args)
                 .map_err(|e| e.to_string())?;
             std::fs::create_dir_all(&launch.working_dir).map_err(|e| e.to_string())?;
@@ -81,7 +96,7 @@ async fn play_game(
         })
         .await
         .map_err(|e| e.to_string())?;
-    operations::end(result.as_ref().err().cloned());
+    guard.finish(result.as_ref().err().cloned());
     result
 }
 
@@ -103,8 +118,12 @@ async fn install_game(
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("minecraft");
-    operations::start("Подготовка установки")?;
+    let guard = operations::Guard::start("Подготовка установки")?;
     let result = tauri::async_runtime::spawn_blocking(move || {
+        if matches!(loader.as_deref(), Some("forge" | "neoforge")) {
+            return loaders::install(&path, &version, loader.as_deref().unwrap())
+                .map_err(|e| e.to_string());
+        }
         let mut request = InstallRequest::vanilla(version);
         request.loader = match loader.as_deref() {
             None | Some("vanilla") => None,
@@ -123,7 +142,7 @@ async fn install_game(
     })
     .await
     .map_err(|e| e.to_string())?;
-    operations::end(result.as_ref().err().cloned());
+    guard.finish(result.as_ref().err().cloned());
     result
 }
 
@@ -157,6 +176,7 @@ fn window_action(app: tauri::AppHandle, action: String) -> std::result::Result<(
             }
         }
         "close" => window.close(),
+        "drag" => window.start_dragging(),
         _ => return Err("Неизвестное действие".into()),
     }
     .map_err(|e| e.to_string())
@@ -171,12 +191,20 @@ fn main() {
             operations::operation_status,
             operations::app_info,
             runtime::available_versions,
+            runtime::inspect_java,
             catalog::search_catalog,
             catalog::install_catalog,
             catalog::installed_files,
             catalog::toggle_mod,
+            mod_updates::check_mod_updates,
+            mod_updates::apply_mod_update,
+            mod_updates::mod_history,
+            mod_updates::restore_mod_update,
             profiles::list_profiles,
-            profiles::save_profiles
+            profiles::save_profiles,
+            backups::list_backups,
+            backups::create_backup,
+            backups::restore_backup
         ])
         .run(tauri::generate_context!())
         .expect("Cannot start Astra Launcher");

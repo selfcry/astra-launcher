@@ -22,4 +22,4 @@ TLS is active. Certificate for astra.cryvx.ru expires 2027-03-06 and certbot sch
 
 Verified after activation: origin HTTPS 200 with certificate validation; public Cloudflare HTTPS 200 from VDS; cryvx.ru, optika-fors.ru, mirage-ptg.ru, yuro.pw each retained HTTPS 200. Local workstation curl could not connect through its network path; the public check succeeded from VDS. DNS is Cloudflare-proxied, so public A responses contain Cloudflare addresses rather than the origin IPv4.
 
-Private Git repository is not made public. The website explains its development status and lack of public release rather than presenting unavailable downloads.
+The repository is public at https://github.com/selfcry/astra-launcher. The website explains its development status and lack of public release rather than presenting unavailable downloads.

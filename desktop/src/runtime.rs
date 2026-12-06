@@ -37,6 +37,74 @@ pub fn java_major(root: &Path, version: &str) -> Result<u64> {
     bail!("Слишком глубокая цепочка версий")
 }
 
+#[derive(serde::Serialize)]
+pub struct JavaCheck {
+    pub version: String,
+    pub arch: String,
+    pub major: u64,
+}
+pub fn check_java(path: &Path, required: u64) -> Result<JavaCheck> {
+    use std::process::Stdio;
+    let mut child = Command::new(path)
+        .args(["-XshowSettings:properties", "-version"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Не удалось запустить выбранную Java")?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill()?;
+            let _ = child.wait();
+            bail!("Java не ответила за 15 секунд");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        bail!("Проверка Java завершилась с ошибкой");
+    }
+    let text = String::from_utf8_lossy(&output.stderr);
+    let property = |key: &str| {
+        text.lines()
+            .filter_map(|line| line.trim().split_once(" = "))
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.trim().to_string())
+    };
+    let version = property("java.version").context("Java не сообщила свою версию")?;
+    let major = parse_major(&version).context("Не удалось разобрать версию Java")?;
+    if major < required {
+        bail!("Minecraft требует Java {required} или новее, выбрана Java {major}");
+    }
+    let arch = property("os.arch").context("Java не сообщила архитектуру")?;
+    if cfg!(target_arch = "aarch64") && !matches!(arch.as_str(), "aarch64" | "arm64") {
+        bail!("Выбрана Java {arch}, но игровые библиотеки рассчитаны на ARM64");
+    }
+    if cfg!(target_arch = "x86_64") && !matches!(arch.as_str(), "amd64" | "x86_64") {
+        bail!("Выбрана Java {arch}, требуется x64");
+    }
+    Ok(JavaCheck {
+        version,
+        arch,
+        major,
+    })
+}
+fn parse_major(value: &str) -> Option<u64> {
+    let text = value.strip_prefix("1.").unwrap_or(value);
+    text.split(['.', '-', '_', '+']).next()?.parse().ok()
+}
+
+#[tauri::command]
+pub async fn inspect_java(path: String, required: u64) -> Result<JavaCheck, String> {
+    tauri::async_runtime::spawn_blocking(move || check_java(Path::new(&path), required))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
 pub fn ensure_java(root: &Path, major: u64) -> Result<PathBuf> {
     if !(8..=99).contains(&major) {
         bail!("Некорректная версия Java");
@@ -146,10 +214,19 @@ pub async fn available_versions() -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn java_version_parser() {
+        assert_eq!(super::parse_major("1.8.0_452"), Some(8));
+        assert_eq!(super::parse_major("21.0.7+8"), Some(21));
+        assert_eq!(super::parse_major("invalid"), None);
+    }
+    #[test]
     #[ignore = "Downloads a real Java runtime"]
     fn install_real_java() {
         let root = std::env::temp_dir().join("astra-runtime-verification");
         let java = super::ensure_java(&root, 17).expect("Java installation");
+        let check = super::check_java(&java, 17).expect("Java preflight");
+        assert_eq!(check.major, 17);
+        assert!(super::check_java(&java, 21).is_err());
         assert!(std::process::Command::new(java)
             .arg("-version")
             .status()

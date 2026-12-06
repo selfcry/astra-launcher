@@ -42,6 +42,11 @@ pub fn toggle_mod(
     profile: crate::profiles::Profile,
     filename: String,
 ) -> Result<(), String> {
+    if crate::operations::operation_status()?.active {
+        return Err(
+            "Закройте Minecraft и дождитесь завершения загрузок перед изменением модов".into(),
+        );
+    }
     crate::profiles::validate(&profile)?;
     if filename.contains(['/', '\\'])
         || !(filename.ends_with(".jar") || filename.ends_with(".jar.disabled"))
@@ -75,20 +80,67 @@ pub fn toggle_mod(
 }
 use tauri::Manager;
 
+fn validate_plan(versions: &[Value]) -> anyhow::Result<()> {
+    let mut projects = std::collections::HashMap::new();
+    for version in versions {
+        let project = version["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Нет ID проекта зависимости"))?;
+        let id = version["id"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Нет ID версии зависимости"))?;
+        if projects
+            .insert(project, id)
+            .is_some_and(|previous| previous != id)
+        {
+            anyhow::bail!("Зависимости требуют разные версии одного проекта: {project}");
+        }
+    }
+    for version in versions {
+        if let Some(dependencies) = version["dependencies"].as_array() {
+            for dependency in dependencies {
+                if dependency["dependency_type"] == "incompatible" {
+                    let conflict = dependency["project_id"]
+                        .as_str()
+                        .is_some_and(|id| projects.contains_key(id))
+                        || dependency["version_id"]
+                            .as_str()
+                            .is_some_and(|id| projects.values().any(|v| *v == id));
+                    if conflict {
+                        anyhow::bail!("В плане установки найдены несовместимые моды");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn search_catalog(query: String, kind: String) -> Result<Value, String> {
+pub async fn search_catalog(
+    query: String,
+    kind: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+) -> Result<Value, String> {
     if query.len() > 200 || !["mod", "resourcepack", "shader", "modpack"].contains(&kind.as_str()) {
         return Err("Некорректный поиск".into());
     }
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Value> {
+        let mut facets = vec![vec![format!("project_type:{kind}")]];
+        if let Some(version) = game_version.filter(|v| !v.is_empty()) {
+            facets.push(vec![format!("versions:{version}")]);
+        }
+        if kind == "mod" {
+            if let Some(loader) = loader.filter(|v| v != "vanilla") {
+                facets.push(vec![format!("categories:{loader}")]);
+            }
+        }
         Ok(crate::runtime::client()?
             .get("https://api.modrinth.com/v2/search")
             .query(&[
                 ("query", query),
-                (
-                    "facets",
-                    json!([[format!("project_type:{kind}")]]).to_string(),
-                ),
+                ("facets", json!(facets).to_string()),
                 ("limit", "30".into()),
             ])
             .send()?
@@ -102,6 +154,16 @@ pub async fn search_catalog(query: String, kind: String) -> Result<Value, String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rejects_conflicting_dependency_versions() {
+        use serde_json::json;
+        assert!(super::validate_plan(&[
+            json!({"id":"a","project_id":"same"}),
+            json!({"id":"b","project_id":"same"})
+        ])
+        .is_err());
+        assert!(super::validate_plan(&[json!({"id":"a","project_id":"first","dependencies":[{"dependency_type":"incompatible","project_id":"second"}]}),json!({"id":"b","project_id":"second"})]).is_err());
+    }
     #[test]
     #[ignore = "Calls real Modrinth API"]
     fn modrinth_live_search() {
@@ -123,6 +185,7 @@ mod tests {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn install_catalog(
     app: tauri::AppHandle,
     profile: crate::profiles::Profile,
@@ -130,6 +193,30 @@ pub async fn install_catalog(
     game_version: String,
     loader: String,
     kind: String,
+    version_id: Option<String>,
+) -> Result<String, String> {
+    let guard = crate::operations::Guard::start("Загрузка файлов Modrinth")?;
+    let result = install_catalog_inner(
+        app,
+        profile,
+        project,
+        game_version,
+        loader,
+        kind,
+        version_id,
+    )
+    .await;
+    guard.finish(result.as_ref().err().cloned());
+    result
+}
+pub(crate) async fn install_catalog_inner(
+    app: tauri::AppHandle,
+    profile: crate::profiles::Profile,
+    project: String,
+    game_version: String,
+    loader: String,
+    kind: String,
+    version_id: Option<String>,
 ) -> Result<String, String> {
     crate::profiles::validate(&profile)?;
     if !project
@@ -155,8 +242,28 @@ pub async fn install_catalog(
         .join(folder);
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<String> {
         let http = crate::runtime::client()?;
-        let versions: Value = http
-            .get(format!(
+        let versions: Value = if let Some(id) = version_id {
+            if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+                anyhow::bail!("Некорректная версия мода");
+            }
+            let value: Value = http
+                .get(format!("https://api.modrinth.com/v2/version/{id}"))
+                .send()?
+                .error_for_status()?
+                .json()?;
+            if value["project_id"] != project
+                || !value["game_versions"]
+                    .as_array()
+                    .is_some_and(|a| a.contains(&json!(game_version)))
+                || !value["loaders"]
+                    .as_array()
+                    .is_some_and(|a| a.contains(&json!(loader)))
+            {
+                anyhow::bail!("Версия несовместима с выбранным профилем");
+            }
+            json!([value])
+        } else {
+            http.get(format!(
                 "https://api.modrinth.com/v2/project/{project}/version"
             ))
             .query(&[
@@ -165,7 +272,8 @@ pub async fn install_catalog(
             ])
             .send()?
             .error_for_status()?
-            .json()?;
+            .json()?
+        };
         let version = versions
             .as_array()
             .and_then(|a| a.first())
@@ -232,7 +340,10 @@ pub async fn install_catalog(
             }
             planned.push(item);
         }
-        let mut installed = Vec::new();
+        validate_plan(&planned)?;
+        let mut staged = Vec::new();
+        let mut staged_size = 0usize;
+        let mut filenames = std::collections::HashSet::new();
         for version in &planned {
             let files = version["files"]
                 .as_array()
@@ -268,15 +379,16 @@ pub async fn install_catalog(
             if Some(actual.as_str()) != file["hashes"]["sha512"].as_str() {
                 anyhow::bail!("SHA-512 не совпал");
             }
-            std::fs::create_dir_all(&root)?;
-            let destination = root.join(name);
-            if destination.exists() {
-                std::fs::copy(&destination, root.join(format!("{name}.backup")))?;
+            if !filenames.insert(name.to_string()) {
+                anyhow::bail!("Разные зависимости используют одно имя файла");
             }
-            std::fs::write(root.join(format!("{name}.pending")), bytes)?;
-            std::fs::rename(root.join(format!("{name}.pending")), destination)?;
-            installed.push(name.to_string());
+            staged_size += bytes.len();
+            if staged_size > 256 * 1024 * 1024 {
+                anyhow::bail!("Пакет модов превышает лимит 256 МБ для одной операции");
+            }
+            staged.push((name.to_string(), bytes));
         }
+        let installed = crate::file_store::commit_files(&root, staged)?;
         Ok(format!("Установлено: {}", installed.join(", ")))
     })
     .await

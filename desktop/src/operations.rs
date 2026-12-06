@@ -15,6 +15,24 @@ pub struct Snapshot {
     pub error: Option<String>,
 }
 static CURRENT: Mutex<Option<(Snapshot, Instant)>> = Mutex::new(None);
+pub struct Guard(bool);
+impl Guard {
+    pub fn start(stage: &str) -> Result<Self, String> {
+        start(stage)?;
+        Ok(Self(true))
+    }
+    pub fn finish(mut self, error: Option<String>) {
+        end(error);
+        self.0 = false;
+    }
+}
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if self.0 {
+            end(Some("Операция прервана до завершения".into()));
+        }
+    }
+}
 pub fn start(stage: &str) -> Result<(), String> {
     let mut state = CURRENT.lock().map_err(|e| e.to_string())?;
     if state.as_ref().is_some_and(|(s, _)| s.active) {
@@ -98,7 +116,9 @@ pub fn operation_status() -> Result<Snapshot, String> {
 }
 #[tauri::command]
 pub fn app_info() -> serde_json::Value {
-    serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH})
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"total_memory":system.total_memory(),"available_memory":system.available_memory()})
 }
 
 #[cfg(test)]
@@ -116,5 +136,12 @@ mod tests {
         let state = super::operation_status().unwrap();
         assert!(!state.active);
         assert_eq!(state.error.as_deref(), Some("network"));
+        {
+            let _guard = super::Guard::start("Прерванная операция").unwrap();
+        }
+        assert!(!super::operation_status().unwrap().active);
+        let guard = super::Guard::start("Завершённая операция").unwrap();
+        guard.finish(None);
+        assert_eq!(super::operation_status().unwrap().error, None);
     }
 }

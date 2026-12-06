@@ -17,8 +17,8 @@ fn vanilla() -> String {
 }
 
 pub fn validate(profile: &Profile) -> Result<(), String> {
-    if !["vanilla", "fabric", "quilt"].contains(&profile.loader.as_str()) {
-        return Err("Выберите Vanilla, Fabric или Quilt".into());
+    if !["vanilla", "fabric", "quilt", "forge", "neoforge"].contains(&profile.loader.as_str()) {
+        return Err("Неизвестный загрузчик".into());
     }
     for (name, value) in [
         ("ID", &profile.id),
@@ -37,6 +37,10 @@ pub fn validate(profile: &Profile) -> Result<(), String> {
         }
     }
     if profile.nickname.len() > 16
+        || !profile
+            .nickname
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
         || profile.name.trim().is_empty()
         || profile.name.len() > 120
         || !(512..=65536).contains(&profile.ram)
