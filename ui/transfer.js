@@ -7,7 +7,7 @@ function message(text){notice.textContent=String(text);notice.hidden=false;}
 notice.addEventListener('click',()=>notice.hidden=true);
 function bind(node,fn){if(!node)return;node.setAttribute('role','button');node.tabIndex=0;node.addEventListener('click',fn);node.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();fn(e);}});}
 function byName(name){return [...host.querySelectorAll('[data-name]')].filter(n=>n.dataset.name===name);}
-async function show(n){try{const response=await fetch(`screens/${n}.html`);if(!response.ok)throw Error('Экран не загружен');host.innerHTML=await response.text();currentScreen=n;wire();}catch(e){message(e);}}
+async function show(n){if(!Number.isInteger(n)||n<13||n>23)throw Error('Неизвестный экран');try{const html=window.ASTRA_SCREENS?.[n];if(!html)throw Error('Экран отсутствует в сборке');host.innerHTML=html;currentScreen=n;wire();}catch(e){message(`Не удалось открыть экран ${n}: ${String(e)}`);throw e;}}
 function profile(){return profiles.find(p=>p.id===active)||profiles[0];}
 function wire(){
  fit();

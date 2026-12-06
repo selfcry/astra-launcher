@@ -48,3 +48,4 @@ for(let n=13;n<=23;n++){
 const css=[...rules].map(([t,d])=>`.${t.replace(/([^a-zA-Z0-9_-])/g,'\\$1')}{${d}}`).join('\n');
 await fs.writeFile('ui/design.css','*{box-sizing:border-box;border-width:0}body,p{margin:0}img{display:block}button,input,select{font:inherit}\n'+css);
 await fs.writeFile('design-source/assets.json',JSON.stringify(Object.fromEntries(assets),null,2));
+await import('./embed-screens.mjs');
