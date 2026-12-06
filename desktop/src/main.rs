@@ -1,6 +1,7 @@
 use mc_launcher_core::prelude::*;
 use tauri::Manager;
 mod catalog;
+mod operations;
 mod profiles;
 mod runtime;
 
@@ -24,57 +25,64 @@ async fn play_game(
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("minecraft");
-    tauri::async_runtime::spawn_blocking(move || -> std::result::Result<String, String> {
-        let launcher = Launcher::new(&path);
-        let metadata = launcher.load_version(&version).map_err(|e| e.to_string())?;
-        let java = if profile.java.trim().is_empty() {
-            let major = runtime::java_major(&path, &version).map_err(|e| e.to_string())?;
-            runtime::ensure_java(&path.join("runtime"), major).map_err(|e| e.to_string())?
-        } else {
-            profile.java.clone().into()
-        };
-        let launch = launcher
-            .build_launch_command_from_version(
-                &metadata,
-                LaunchOptions {
-                    account: Account::offline(&profile.nickname),
-                    java_executable: Some(java),
-                    game_directory: Some(path.join("instances").join(&profile.id)),
-                    launcher_name: "Astra Launcher".into(),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
-        let mut launch = launch;
-        astra_launcher::apply_macos_compatibility(&path, &mut launch.args)
-            .map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(&launch.working_dir).map_err(|e| e.to_string())?;
-        launch
-            .args
-            .retain(|a| !a.starts_with("-Xmx") && !a.starts_with("-Xms"));
-        launch.args.insert(0, format!("-Xmx{}M", profile.ram));
-        let log_dir = path.join("astra-logs");
-        std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
-        let log = std::fs::File::create(log_dir.join("latest.log")).map_err(|e| e.to_string())?;
-        let stderr = log.try_clone().map_err(|e| e.to_string())?;
-        let status = std::process::Command::new(launch.executable)
-            .args(launch.args)
-            .envs(launch.env)
-            .current_dir(launch.working_dir)
-            .stdout(log)
-            .stderr(stderr)
-            .status()
-            .map_err(|e| format!("Не удалось запустить Java: {e}"))?;
-        if !status.success() {
-            return Err(format!(
-                "Minecraft завершился с ошибкой {status}. Лог: {}",
-                log_dir.join("latest.log").display()
-            ));
-        }
-        Ok("Minecraft закрыт. Можно играть снова.".into())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    operations::start("Подготовка Java")?;
+    let result =
+        tauri::async_runtime::spawn_blocking(move || -> std::result::Result<String, String> {
+            let launcher = Launcher::new(&path);
+            let metadata = launcher.load_version(&version).map_err(|e| e.to_string())?;
+            let java = if profile.java.trim().is_empty() {
+                let major = runtime::java_major(&path, &version).map_err(|e| e.to_string())?;
+                runtime::ensure_java(&path.join("runtime"), major).map_err(|e| e.to_string())?
+            } else {
+                profile.java.clone().into()
+            };
+            let launch = launcher
+                .build_launch_command_from_version(
+                    &metadata,
+                    LaunchOptions {
+                        account: Account::offline(&profile.nickname),
+                        java_executable: Some(java),
+                        game_directory: Some(path.join("instances").join(&profile.id)),
+                        launcher_name: "Astra Launcher".into(),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+            let mut launch = launch;
+            astra_launcher::apply_macos_compatibility(&path, &mut launch.args)
+                .map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&launch.working_dir).map_err(|e| e.to_string())?;
+            launch
+                .args
+                .retain(|a| !a.starts_with("-Xmx") && !a.starts_with("-Xms"));
+            launch.args.insert(0, format!("-Xmx{}M", profile.ram));
+            astra_launcher::validate_launch_arguments(&launch.args).map_err(|e| e.to_string())?;
+            let log_dir = path.join("astra-logs");
+            std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
+            let log =
+                std::fs::File::create(log_dir.join("latest.log")).map_err(|e| e.to_string())?;
+            let stderr = log.try_clone().map_err(|e| e.to_string())?;
+            operations::stage("Minecraft запущен");
+            let status = std::process::Command::new(launch.executable)
+                .args(launch.args)
+                .envs(launch.env)
+                .current_dir(launch.working_dir)
+                .stdout(log)
+                .stderr(stderr)
+                .status()
+                .map_err(|e| format!("Не удалось запустить Java: {e}"))?;
+            if !status.success() {
+                return Err(format!(
+                    "Minecraft завершился с ошибкой {status}. Лог: {}",
+                    log_dir.join("latest.log").display()
+                ));
+            }
+            Ok("Minecraft закрыт. Можно играть снова.".into())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    operations::end(result.as_ref().err().cloned());
+    result
 }
 
 #[tauri::command]
@@ -95,7 +103,8 @@ async fn install_game(
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("minecraft");
-    tauri::async_runtime::spawn_blocking(move || {
+    operations::start("Подготовка установки")?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let mut request = InstallRequest::vanilla(version);
         request.loader = match loader.as_deref() {
             None | Some("vanilla") => None,
@@ -108,12 +117,14 @@ async fn install_game(
             _ => return Err("Неизвестный загрузчик".to_string()),
         };
         Launcher::new(path)
-            .install(request)
+            .install_with_progress(request, &mut operations::report)
             .map(|r| r.version_id)
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    operations::end(result.as_ref().err().cloned());
+    result
 }
 
 #[tauri::command]
@@ -133,12 +144,32 @@ fn read_log(app: tauri::AppHandle) -> std::result::Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+#[tauri::command]
+fn window_action(app: tauri::AppHandle, action: String) -> std::result::Result<(), String> {
+    let window = app.get_webview_window("main").ok_or("Окно не найдено")?;
+    match action.as_str() {
+        "min" => window.minimize(),
+        "max" => {
+            if window.is_maximized().map_err(|e| e.to_string())? {
+                window.unmaximize()
+            } else {
+                window.maximize()
+            }
+        }
+        "close" => window.close(),
+        _ => return Err("Неизвестное действие".into()),
+    }
+    .map_err(|e| e.to_string())
+}
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             install_game,
             play_game,
             read_log,
+            window_action,
+            operations::operation_status,
+            operations::app_info,
             runtime::available_versions,
             catalog::search_catalog,
             catalog::install_catalog,

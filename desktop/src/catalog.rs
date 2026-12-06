@@ -100,6 +100,28 @@ pub async fn search_catalog(query: String, kind: String) -> Result<Value, String
     .map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore = "Calls real Modrinth API"]
+    fn modrinth_live_search() {
+        let value: serde_json::Value = crate::runtime::client()
+            .unwrap()
+            .get("https://api.modrinth.com/v2/search")
+            .query(&[("query", "sodium"), ("limit", "1")])
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert!(value["hits"]
+            .as_array()
+            .is_some_and(|hits| !hits.is_empty()));
+        assert!(value["hits"][0]["project_id"].is_string());
+    }
+}
+
 #[tauri::command]
 pub async fn install_catalog(
     app: tauri::AppHandle,

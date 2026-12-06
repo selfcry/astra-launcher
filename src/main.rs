@@ -41,6 +41,7 @@ fn main() -> Result<()> {
         },
     )?;
     astra_launcher::apply_macos_compatibility(&root, &mut launch.args)?;
+    astra_launcher::validate_launch_arguments(&launch.args)?;
     let status = Command::new(&launch.executable)
         .args(&launch.args)
         .envs(launch.env.iter().map(|(key, value)| (key, value)))

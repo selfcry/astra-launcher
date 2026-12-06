@@ -1,54 +1,50 @@
-const host=document.querySelector('#screen');
-const notice=document.querySelector('#notice');
-const routes={'Главная':13,'Профили':16,'Моды и сборки':17,'Аккаунты':18,'Загрузки':19,'Настройки':21};
-let profiles=[],active=null,currentScreen=13;
-const invoke=(command,args={})=>window.__TAURI_INTERNALS__?window.__TAURI_INTERNALS__.invoke(command,args):Promise.reject('Функция доступна в desktop-приложении Astra.');
-function message(text){notice.textContent=String(text);notice.hidden=false;}
-notice.addEventListener('click',()=>notice.hidden=true);
-function bind(node,fn){if(!node)return;node.setAttribute('role','button');node.tabIndex=0;node.addEventListener('click',fn);node.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();fn(e);}});}
-function byName(name){return [...host.querySelectorAll('[data-name]')].filter(n=>n.dataset.name===name);}
-async function show(n){if(!Number.isInteger(n)||n<13||n>23)throw Error('Неизвестный экран');try{const html=window.ASTRA_SCREENS?.[n];if(!html)throw Error('Экран отсутствует в сборке');host.innerHTML=html;currentScreen=n;wire();}catch(e){message(`Не удалось открыть экран ${n}: ${String(e)}`);throw e;}}
-function profile(){return profiles.find(p=>p.id===active)||profiles[0];}
-function wire(){
- fit();
- for(const [name,n]of Object.entries(routes))for(const node of byName(name))bind(node,()=>show(n));
- for(const [name,kind]of [['Моды и сборки','mod'],['Ресурспаки','resourcepack'],['Шейдеры','shader']])for(const node of byName(name))bind(node,()=>openCatalog(kind));
- for(const node of byName('Новости'))bind(node,()=>message('Источник новостей GitHub ещё не настроен.'));
- for(const node of host.querySelectorAll('[data-name]')){
-  const name=node.dataset.name;
-  if(name==='Кнопка / Запуск')bind(node,launch);
-  if(name==='Сменить аккаунт')bind(node,()=>show(18));
-  if(name==='Сохранить профиль')bind(node,()=>editProfile(profile()));
-  if(/Создать профиль|Новый профиль/.test(name))bind(node,()=>editProfile());
-  if(name==='Панель окна')node.setAttribute('data-tauri-drag-region','');
- }
- for(const p of host.querySelectorAll('p')){
-  if(p.textContent==='Настроить')bind(p.parentElement,()=>editProfile(profile()));
-  if(p.textContent==='Сменить профиль')bind(p.parentElement,()=>show(16));
-  if(p.textContent==='Показать лог')bind(p.parentElement,async()=>{try{message(await invoke('read_log'));}catch(e){message(e);}});
- }
- const p=profile();if(p){for(const node of host.querySelectorAll('p')){if(node.textContent==='Моё приключение')node.textContent=p.name;if(node.textContent.includes('Minecraft 1.21.1'))node.textContent=`Minecraft ${p.version}`;}}
-}
-function editProfile(p){
- const dialog=document.createElement('dialog');
- dialog.innerHTML='<form method="dialog"><h2>Настройки профиля</h2><label>Название<input name="name" required maxlength="120"></label><label>Minecraft<input name="version" required maxlength="64"></label><label>Офлайн-ник<input name="nickname" required maxlength="16" pattern="[A-Za-z0-9_]+"></label><label>Java<input name="java" placeholder="Пусто — системная Java"></label><label>RAM, МБ<input name="ram" type="number" min="512" max="65536" step="512" required></label><button value="cancel" formnovalidate>Отмена</button><button value="save">Сохранить</button></form>';
- const form=dialog.querySelector('form');const defaults=p||{name:'Моё приключение',version:'1.20.1',nickname:'Steve',java:'',ram:2048,loader:'vanilla'};
- const loaderLabel=document.createElement('label');loaderLabel.textContent='Загрузчик';const loaderSelect=document.createElement('select');loaderSelect.name='loader';for(const value of ['vanilla','fabric','quilt'])loaderSelect.add(new Option(value,value));loaderSelect.value=defaults.loader||'vanilla';loaderLabel.append(loaderSelect);form.insertBefore(loaderLabel,form.querySelector('button'));
- for(const key of ['name','version','nickname','java','ram'])form.elements[key].value=defaults[key];
- dialog.addEventListener('close',async()=>{if(dialog.returnValue==='save'){const next={id:p?.id||`profile-${Date.now()}`,loader:loaderSelect.value};for(const key of ['name','version','nickname','java'])next[key]=form.elements[key].value.trim();next.ram=Number(form.elements.ram.value);try{const data=profiles.filter(x=>x.id!==next.id).concat(next);await invoke('save_profiles',{profiles:data});profiles=data;active=next.id;message('Профиль сохранён');wire();}catch(e){message(e);}}dialog.remove();});document.body.append(dialog);dialog.showModal();
-}
-async function launch(){const p=profile();if(!p){editProfile();return;}try{await show(19);message('Проверяем и устанавливаем Minecraft…');const version=await invoke('install_game',{version:p.version,loader:p.loader||'vanilla'});message('Игра запускается…');await invoke('play_game',{profile:{...p,version}});await show(13);message('Minecraft закрыт');}catch(e){await show(20);message(e);}}
-invoke('list_profiles').then(data=>{profiles=data;active=data[0]?.id;wire();}).catch(()=>{});
-show(Number(location.hash.slice(1))>=13&&Number(location.hash.slice(1))<=23?Number(location.hash.slice(1)):13);
-addEventListener('hashchange',()=>{const n=Number(location.hash.slice(1));if(n>=13&&n<=23)show(n);});
-window.astra={show,editProfile};
-async function openCatalog(kind){
- await show(17);const area=host.querySelector('[data-name="Рабочая область"]');if(!area)return;
- area.replaceChildren();const panel=document.createElement('section');panel.className='live-catalog';area.append(panel);
- const heading=document.createElement('h1');heading.textContent={mod:'Моды',resourcepack:'Ресурспаки',shader:'Шейдеры'}[kind];panel.append(heading);
- const form=document.createElement('form');const input=document.createElement('input');input.placeholder='Поиск на Modrinth';const submit=document.createElement('button');submit.textContent='Найти';form.append(input,submit);panel.append(form);
- const results=document.createElement('div');panel.append(results);
- form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;results.textContent='Ищем…';try{const data=await invoke('search_catalog',{query:input.value,kind});results.replaceChildren();for(const hit of data.hits||data.projects||[]){const card=document.createElement('article');const title=document.createElement('h3');title.textContent=hit.title;const description=document.createElement('p');description.textContent=hit.description;const install=document.createElement('button');install.textContent='Установить';install.addEventListener('click',async()=>{const p=profile();if(!p){editProfile();return;}const loader=kind==='resourcepack'?'minecraft':kind==='shader'?'iris':prompt('Загрузчик профиля (fabric, forge, quilt, neoforge)','fabric');if(!loader)return;install.disabled=true;try{message(await invoke('install_catalog',{profile:p,project:hit.project_id||hit.slug,gameVersion:p.version,loader,kind}));}catch(e){message(e);}finally{install.disabled=false;}});card.append(title,description,install);results.append(card);}}catch(e){results.textContent=String(e);}finally{submit.disabled=false;}});
-}
-function fit(){const scale=Math.min(innerWidth/1440,innerHeight/900);host.style.width='1440px';host.style.height='900px';host.style.transform=`scale(${scale})`;host.style.transformOrigin='top left';}
+const host=document.querySelector('#screen'),notice=document.querySelector('#notice');
+const invoke=(command,args={})=>window.__TAURI_INTERNALS__?window.__TAURI_INTERNALS__.invoke(command,args):Promise.reject(Error('Откройте desktop-приложение Astra для доступа к игровым файлам.'));
+let profiles=[],active=localStorage.getItem('astra-profile'),route='home',lastError='',busy=false,info={},operation={};
+const nav={'Главная':'home','Профили':'profiles','Моды и сборки':'mod','Ресурспаки':'resourcepack','Шейдеры':'shader','Аккаунты':'accounts','Новости':'news','Настройки':'settings','Загрузки':'downloads'};
+function message(e){notice.textContent=String(e);notice.hidden=false;}
+notice.onclick=()=>notice.hidden=true;
+function el(tag,text,cls){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
+function button(text,fn){const b=el('button',text);b.type='button';b.onclick=async()=>{b.disabled=true;try{await fn();}catch(e){message(e);}finally{b.disabled=false;}};return b;}
+function selected(){return profiles.find(p=>p.id===active)||null;}
+function select(p){active=p.id;localStorage.setItem('astra-profile',active);}
+function area(){return host.querySelector('[data-name="Рабочая область"]');}
+function textAt(name,text,index=0){const n=host.querySelector(`[data-name="${name}"]`);if(n){const p=n.querySelectorAll('p')[index];if(p)p.textContent=text;}}
+function fit(){const scale=Math.min(innerWidth/1440,innerHeight/900);Object.assign(host.style,{width:'1440px',height:'900px',transform:`scale(${scale})`,transformOrigin:'top left'});}
 addEventListener('resize',fit);
+function panel(title,description){const a=area();a.replaceChildren();const p=el('section',undefined,'live-catalog');p.append(el('h1',title));if(description)p.append(el('p',description));a.append(p);return p;}
+function empty(p,text){p.append(el('p',text,'empty-state'));}
+function render(){
+ host.innerHTML=window.ASTRA_SCREENS[route==='home'?(localStorage.getItem('astra-theme')==='light'?15:13):16];fit();
+ const menu=host.querySelector('[data-name="Меню"]');
+ if(menu){for(const [label,target]of Object.entries(nav)){const node=[...menu.children].find(n=>n.dataset.name===label);if(node){node.setAttribute('role','button');node.tabIndex=0;node.onclick=()=>go(target);node.onkeydown=e=>{if(e.key==='Enter'){go(target);}};}}}
+ for(const p of host.querySelectorAll('p')){if(p.textContent.startsWith('Astra 1.'))p.textContent=`Astra ${info.version||'—'}`;if(p.textContent==='Искатель')p.textContent=selected()?.nickname||'Нет аккаунта';}
+ const account=host.querySelector('[data-name="Сменить аккаунт"]');if(account){account.onclick=()=>go('accounts');account.setAttribute('role','button');}
+ for(const action of ['min','max','close']){const node=host.querySelector(`[data-name="Управление окном · ${action}"]`);if(node){node.setAttribute('role','button');node.tabIndex=0;node.onclick=()=>invoke('window_action',{action}).catch(message);}}
+ if(route==='home')renderHome();else if(route==='profiles')renderProfiles();else if(['mod','resourcepack','shader'].includes(route))renderCatalog(route);else if(route==='accounts')renderAccounts();else if(route==='settings')renderSettings();else if(route==='downloads')renderDownload();else if(route==='error')renderError();else{const p=panel('Новости');empty(p,'Источник новостей ещё не подключён. Публикаций нет.');}
+}
+function go(next){route=next;render();}
+function renderHome(){
+ const p=selected();const card=host.querySelector('[data-name="Карточка / Активный профиль"]');if(card){card.replaceChildren();card.append(el('h3',p?.name||'Создай свой первый профиль'),el('p',p?`Minecraft ${p.version} · ${p.loader}`:'Установленных профилей нет'));if(p)card.append(el('p',`RAM ${p.ram} МБ · подсчёт модов…`));}
+ if(p)invoke('installed_files',{profile:p,kind:'mod'}).then(files=>{if(route==='home'&&card.isConnected)card.lastChild.textContent=`RAM ${p.ram} МБ · ${files.filter(f=>f.endsWith('.jar')).length} модов`;}).catch(e=>{if(card?.isConnected)card.lastChild.textContent=`RAM ${p.ram} МБ · список модов недоступен`;});
+ for(const n of host.querySelectorAll('[data-name="Кнопка / Вторичная"]')){const t=n.textContent.trim();n.replaceChildren(button(t,t==='Настроить'?()=>editProfile(p):()=>go('profiles')));}
+ const launch=host.querySelector('[data-name="Кнопка / Запуск"]');if(launch){launch.replaceChildren(button(p?'Открыть портал':'Создать профиль',p?startGame:()=>editProfile()));}
+ textAt('Состояние игры',busy?'Выполняется операция':p?'Профиль выбран':'Выберите профиль',1);
+ const skin=host.querySelector('[data-name="Состояние игры"]');if(skin?.lastChild)skin.lastChild.textContent=p?`Офлайн: ${p.nickname}`:'Аккаунт не выбран';
+}
+function renderProfiles(){const p=panel('Профили',`${profiles.length} профилей на этом устройстве`);p.append(button('Создать профиль',()=>editProfile()));if(!profiles.length)empty(p,'Пока нет профилей. Создайте первый, чтобы установить Minecraft.');for(const item of profiles){const card=el('article');card.append(el('h3',item.name),el('p',`${item.version} · ${item.loader} · RAM ${item.ram} МБ · ${item.nickname}`),button(item.id===active?'Выбран':'Выбрать',()=>{select(item);render();}),button('Настроить',()=>editProfile(item)),button('Копировать',()=>editProfile({...item,id:null,name:`${item.name} — копия`})),button('Играть',()=>{select(item);return startGame();}));p.append(card);}}
+function field(form,name,label,value,type='text'){const l=el('label',label);const input=el('input');Object.assign(input,{name,type,value:value??''});l.append(input);form.append(l);return input;}
+function editProfile(profile){return new Promise(resolve=>{const p=profile||{name:'Новый профиль',version:'',nickname:'',ram:2048,java:'',loader:'vanilla'};const d=el('dialog'),f=el('form');d.append(f);f.append(el('h2','Настройки профиля'));for(const [name,label]of [['name','Название'],['version','Minecraft'],['nickname','Офлайн-ник'],['java','Java (пусто — скачать автоматически)'],['ram','RAM, МБ']]){const i=field(f,name,label,p[name],name==='ram'?'number':'text');if(name!=='java')i.required=true;if(name==='ram'){i.min=512;i.max=65536;}if(name==='nickname'){i.pattern='[A-Za-z0-9_]{1,16}';}}
+ const list=el('datalist');list.id='mc-versions';d.append(list);f.elements.version.setAttribute('list',list.id);invoke('available_versions').then(data=>{for(const v of data.versions){const o=el('option');o.value=v.id;list.append(o);}}).catch(e=>message(`Список версий недоступен: ${e}`));
+ const loader=el('select');loader.name='loader';for(const v of ['vanilla','fabric','quilt'])loader.add(new Option(v,v));loader.value=p.loader;const label=el('label','Загрузчик');label.append(loader);f.append(label);f.append(button('Отмена',()=>{d.close();d.remove();resolve();}));const save=el('button','Сохранить');save.type='submit';f.append(save);
+ f.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{const next={id:p.id||`profile-${Date.now()}`,loader:loader.value};for(const key of ['name','version','nickname','java'])next[key]=f.elements[key].value.trim();next.ram=Number(f.elements.ram.value);const data=profiles.filter(x=>x.id!==next.id).concat(next);await invoke('save_profiles',{profiles:data});profiles=data;select(next);d.close();d.remove();render();resolve();}catch(e){message(e);}finally{save.disabled=false;}};document.body.append(d);d.showModal();});}
+function renderAccounts(){const p=panel('Аккаунты','Локальные аккаунты ваших профилей');const names=[...new Set(profiles.map(x=>x.nickname))];if(!names.length)empty(p,'Аккаунтов нет. Укажите офлайн-ник при создании профиля.');for(const name of names){const c=el('article');c.append(el('h3',name),el('p','Офлайн'),button('Выбрать',()=>{select(profiles.find(x=>x.nickname===name));go('home');}));p.append(c);}const b=button('Войти через Microsoft',()=>{});b.disabled=true;b.title='Microsoft OAuth пока не подключён';p.append(b);}
+function renderSettings(){const p=panel('Настройки',`${info.os||'Не удалось определить ОС'} · ${info.arch||'—'} · Astra ${info.version||'—'}`);p.append(button('Светлая тема',()=>{localStorage.setItem('astra-theme','light');go('home');}),button('Тёмная тема',()=>{localStorage.setItem('astra-theme','dark');go('home');}));empty(p,'Java и память настраиваются отдельно для каждого профиля. Облако, обновления и аналитика пока не подключены.');}
+function renderDownload(){const p=panel('Загрузки');const content=el('div');content.id='live-progress';p.append(content);paintProgress();}
+function paintProgress(){const target=document.querySelector('#live-progress');if(!target)return;target.replaceChildren();if(!operation.active){target.append(el('p',operation.error||'Активных загрузок нет'));return;}target.append(el('h2',operation.stage||'Подготовка'),el('p',operation.file||'Ожидаем информацию о файле'));const mb=n=>(n/1048576).toFixed(2)+' МБ';target.append(el('p',`Получено для текущего файла: ${mb(operation.received||0)}${operation.total?' / '+mb(operation.total):''}`));if(operation.total){const bar=el('progress');bar.max=operation.total;bar.value=operation.received;target.append(bar);}target.append(el('p',`Скорость текущего файла: ${mb(operation.speed||0)}/с`),el('p',`Скачано файлов: ${operation.finished||0} · проверено по кэшу: ${operation.skipped||0}`));if(operation.total&&operation.speed>0)target.append(el('p',`Для текущего файла осталось ≈ ${Math.max(0,Math.ceil((operation.total-operation.received)/operation.speed))} сек`));}
+function renderError(){const p=panel('Не удалось запустить Minecraft',lastError);p.append(button('Повторить',startGame),button('Показать лог',async()=>{const log=await invoke('read_log');const pre=el('pre',log);p.append(pre);}));}
+async function startGame(){if(busy){message('Операция уже выполняется');return;}const p=selected();if(!p){await editProfile();return;}busy=true;try{go('downloads');const version=await invoke('install_game',{version:p.version,loader:p.loader});operation={active:true,stage:'Подготовка Java и запуск Minecraft'};paintProgress();await invoke('play_game',{profile:{...p,version}});go('home');}catch(e){lastError=String(e);go('error');}finally{busy=false;}}
+async function renderCatalog(kind){const p=panel({mod:'Моды и сборки',resourcepack:'Ресурспаки',shader:'Шейдеры'}[kind],'Modrinth · реальные результаты API');const form=el('form'),query=el('input');query.placeholder='Поиск';const search=el('button','Найти');form.append(query,search);p.append(form);const results=el('div');p.append(results);const run=async()=>{search.disabled=true;results.textContent='Загружаем каталог…';try{const data=await invoke('search_catalog',{query:query.value,kind});if(!p.isConnected)return;results.replaceChildren();const hits=data.hits||[];if(!hits.length)empty(results,'Ничего не найдено');for(const hit of hits){const card=el('article');card.append(el('h3',hit.title),el('p',hit.description),el('p',`${hit.author} · ${Number(hit.downloads).toLocaleString('ru-RU')} скачиваний`),button('Установить',async()=>{const profile=selected();if(!profile){await editProfile();return;}if(kind==='mod'&&profile.loader==='vanilla')throw Error('Для модов выберите профиль Fabric или Quilt');message(await invoke('install_catalog',{profile,project:hit.project_id,gameVersion:profile.version,loader:kind==='resourcepack'?'minecraft':kind==='shader'?'iris':profile.loader,kind}));}));results.append(card);}}catch(e){results.textContent=`Каталог недоступен: ${e}`;results.append(button('Повторить',run));}finally{search.disabled=false;}};form.onsubmit=e=>{e.preventDefault();run();};await run();}
+async function init(){try{[profiles,info]=await Promise.all([invoke('list_profiles'),invoke('app_info')]);if(!selected()&&profiles.length)select(profiles[0]);}catch(e){message(e);}render();}
+setInterval(async()=>{if(!window.__TAURI_INTERNALS__||route!=='downloads')return;try{operation=await invoke('operation_status');paintProgress();}catch(e){message(e);}},500);
+init();

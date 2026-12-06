@@ -1,6 +1,46 @@
 use anyhow::{bail, Result};
 use sha2::{Digest, Sha256};
 use std::{io::Read, path::Path, time::Duration};
+pub fn validate_launch_arguments(args: &[String]) -> Result<()> {
+    for option in [
+        "--gameDir",
+        "--assetsDir",
+        "--assetIndex",
+        "--username",
+        "--uuid",
+        "--accessToken",
+        "--version",
+    ] {
+        if args
+            .iter()
+            .filter(|a| a.as_str() == option || a.starts_with(&format!("{option}=")))
+            .count()
+            > 1
+        {
+            bail!("Аргумент {option} повторяется: конфликт метаданных профиля или загрузчика");
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod argument_tests {
+    #[test]
+    fn duplicate_standard_arguments_are_rejected() {
+        assert!(super::validate_launch_arguments(&[
+            "--gameDir".into(),
+            "world".into(),
+            "--gameDir=other".into()
+        ])
+        .is_err());
+        assert!(super::validate_launch_arguments(&[
+            "--gameDir".into(),
+            "world".into(),
+            "--fml.mcVersion".into(),
+            "1.21.1".into()
+        ])
+        .is_ok());
+    }
+}
 pub fn apply_macos_compatibility(root: &Path, args: &mut [String]) -> Result<()> {
     if !cfg!(target_os = "macos") {
         return Ok(());
