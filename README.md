@@ -17,6 +17,8 @@ cargo run -p astra-launcher -- install 1.20.1 .astra
 cargo run -p astra-launcher -- play 1.20.1 .astra Steve /absolute/path/to/java
 ```
 
+Тестовый macOS-образ: `bash scripts/package-macos-debug.sh`. Скрипт создаёт `.app` и проверенный DMG с локальной ad-hoc-подписью. Публичный релиз требует Developer ID и notarization.
+
 Desktop-приложение автоматически выбирает и скачивает Temurin Java по метаданным Minecraft, проверяет SHA-256, запускает проверку версии и архитектуры. CLI пока принимает путь к Java вручную.
 
 ## Реализовано
