@@ -18,6 +18,8 @@ HTTP site and its CSS/image respond 200 on the server. Existing vhosts cryvx.ru,
 4. Back up the HTTP Astra vhost and install `astra-site-tls.conf` as the active Astra vhost.
 5. Run `nginx -t`, reload only on success, verify HTTPS externally without bypassing certificate verification, then verify existing sites.
 
-TLS template is prepared locally but is NOT active. The server routes public 443 through an SNI stream proxy; a plain new 443 listener would conflict with existing infrastructure.
+TLS is active. Certificate for astra.cryvx.ru expires 2027-03-06 and certbot scheduled renewal is enabled. Astra is routed to 127.0.0.1:8444 in the existing SNI stream map. Previous configs are backed up in `/etc/nginx/astra-https-backup.drvsu1kk`.
+
+Verified after activation: origin HTTPS 200 with certificate validation; public Cloudflare HTTPS 200 from VDS; cryvx.ru, optika-fors.ru, mirage-ptg.ru, yuro.pw each retained HTTPS 200. Local workstation curl could not connect through its network path; the public check succeeded from VDS. DNS is Cloudflare-proxied, so public A responses contain Cloudflare addresses rather than the origin IPv4.
 
 Private Git repository is not made public. The website explains its development status and lack of public release rather than presenting unavailable downloads.
