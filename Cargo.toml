@@ -1,0 +1,14 @@
+[package]
+name = "astra-launcher"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mc-launcher-core = "=0.1.1"
+anyhow = "1"
+reqwest = { version = "0.13", features = ["blocking"] }
+sha2 = "0.11"
+
+[workspace]
+members = ["desktop"]
+
